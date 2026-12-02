@@ -1,17 +1,17 @@
 {
   "source": "nyc-taxis",
   "subject_code": "A",
-  "extracted_at_utc": "2026-12-02T09:16:01Z",
+  "extracted_at_utc": "2026-12-02T14:12:55Z",
   "date_range": {
-    "from": "2024-01-01",
-    "to": "2024-03-01"
+    "from": "2025-01-01",
+    "to": "2026-01-01"
   },
   "partition_scheme": "year/month",
-  "record_count": 14961,
-  "file_count": 3,
-  "total_bytes": 396650,
+  "record_count": 48722388,
+  "file_count": 12,
+  "total_bytes": 1001421862,
   "schema_version": "1.0",
-  "ingestion_commit": "4aabd91",
+  "ingestion_commit": "7c85e06",
   "known_issues_count": 0,
-  "notes": "Taxis yellow, 2024, mois [1, 2, 3]. 5000 premières lignes par mois. 39 trajets datés hors du mois du fichier écartés. Horodatages TLC = heure locale NY convertie en UTC ; partition year/month dérivée de l'heure locale de pickup."
+  "notes": "Taxis yellow, années [2025], mois [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]. Fichiers mensuels complets. 214 trajets datés hors du mois du fichier écartés. Horodatages TLC = heure locale NY convertie en UTC ; partition year/month dérivée de l'heure locale de pickup."
 }

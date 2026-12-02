@@ -1,0 +1,35 @@
+# =============================================================================
+# config/sources.yml — paramètres d'ingestion
+# AUCUN secret ici (ce fichier est versionné dans Git).
+# Pour changer la période ou le volume : modifier ce fichier, pas le code.
+# =============================================================================
+
+nyc_taxis:
+  # Diffusion officielle de la NYC TLC (CloudFront, sans clé ni authentification)
+  base_url: "https://d37ci6vzurychx.cloudfront.net/trip-data"
+
+  # Type de taxi : yellow ou green
+  taxi_type: yellow
+
+  # Période à ingérer : une année + la liste des mois (1 = janvier … 12 = décembre)
+  year: 2024
+  months: [1, 2, 3]
+
+  # Nombre de lignes gardées par mois
+  #   5000 → tranche de démonstration (rapide)
+  #   null → fichier mensuel complet (~3 millions de lignes, ~50 Mo par mois)
+  limit: 5000
+
+  # Taille de l'échantillon versionné dans data/sample/ (max 1000)
+  sample_rows: 1000
+
+  # Délai max (secondes) pour télécharger un fichier mensuel
+  timeout_s: 180
+
+  # Dossier où sont gardés les fichiers TLC téléchargés (relatif à la racine du dépôt).
+  # Un fichier déjà présent n'est pas re-téléchargé. Dossier à mettre dans .gitignore.
+  cache_dir: data/cache
+
+  # Si AUCUN mois ne peut être téléchargé : générer des données synthétiques
+  # (clairement signalées dans MANIFEST.json) plutôt que d'échouer
+  synthetic_fallback: true

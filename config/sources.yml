@@ -11,15 +11,12 @@ nyc_taxis:
   # Type de taxi : yellow ou green
   taxi_type: yellow
 
-  # Période à ingérer : une année + la liste des mois (1 = janvier … 12 = décembre)
-  year: 2024
-  months: [1, 2, 3]
-
-  # Nombre de lignes gardées par mois
-  #   5000 → tranche de démonstration (rapide)
-  #   null → fichier mensuel complet (~3 millions de lignes, ~50 Mo par mois)
-  limit: 5000
-
+  # Période à ingérer : la liste des années + la liste des mois (1 = janvier … 12 = décembre)
+  # Chaque combinaison année × mois = 1 fichier TLC = 1 partition dans data/raw/
+  years: [2025]
+  months: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+  limit: null
+  download_workers: 6
   # Taille de l'échantillon versionné dans data/sample/ (max 1000)
   sample_rows: 1000
 

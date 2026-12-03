@@ -35,6 +35,7 @@ import shutil
 import subprocess
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -109,10 +110,10 @@ OUTPUT_COLUMNS = [
 # --------------------------------------------------------------------------- #
 def download_file(url: str, dest: Path, *, retries: int = 4, backoff: float = 2.0,
                   timeout: int = 180) -> None:
-    """Télécharge `url` vers `dest` en streaming (fichier écrit au fur et à mesure,
-    pas tout en mémoire), avec nouvelles tentatives sur erreurs réseau / 429 / 5xx.
-    Le fichier est d'abord écrit en `.part` puis renommé : un téléchargement
-    interrompu ne laisse jamais un faux fichier « complet » dans le cache."""
+    """Télécharge `url` vers `dest` en streaming (écrit au fur et à mesure, pas tout
+    en mémoire), avec nouvelles tentatives sur erreurs réseau / 429 / 5xx.
+    Écrit d'abord un `.part` puis renomme : un téléchargement interrompu ne laisse
+    jamais un faux fichier « complet » dans le cache. Utilisable en parallèle."""
     tmp = dest.with_suffix(dest.suffix + ".part")
     last_exc: Exception | None = None
     for attempt in range(retries + 1):
@@ -122,22 +123,18 @@ def download_file(url: str, dest: Path, *, retries: int = 4, backoff: float = 2.
                 if resp.status_code in (429, 500, 502, 503, 504):
                     raise requests.HTTPError(f"HTTP {resp.status_code} sur {resp.url}")
                 resp.raise_for_status()
-                total = int(resp.headers.get("Content-Length", 0))
-                done = 0
                 with open(tmp, "wb") as f:
                     for chunk in resp.iter_content(chunk_size=1 << 20):  # 1 Mo
                         f.write(chunk)
-                        done += len(chunk)
-                        if total:
-                            print(f"\r            {done / 1e6:6.1f} / {total / 1e6:.1f} Mo",
-                                  end="", flush=True)
-            print()
             tmp.replace(dest)
-            print(f"            terminé en {time.monotonic() - t0:.0f} s")
+            secs = max(time.monotonic() - t0, 0.001)
+            mo = dest.stat().st_size / 1e6
+            print(f"  ✓ {dest.name} : {mo:.0f} Mo en {secs:.0f} s ({mo / secs:.1f} Mo/s)", flush=True)
             return
         except requests.RequestException as exc:
             last_exc = exc
-            print(f"\n  [essai {attempt + 1}/{retries + 1}] {type(exc).__name__} : {exc}")
+            print(f"  [essai {attempt + 1}/{retries + 1}] {dest.name} : {type(exc).__name__} : {exc}",
+                  flush=True)
             if attempt < retries:
                 time.sleep(backoff ** attempt)
     if tmp.exists():
@@ -213,18 +210,44 @@ def build_url(base_url: str, taxi_type: str, year: int, month: int) -> str:
     return f"{base_url.rstrip('/')}/{fname}"
 
 
-def download_month(cfg: dict, year: int, month: int, cache_dir: Path) -> Path:
-    """Télécharge le fichier mensuel complet dans le cache (data/cache/ par défaut).
-    S'il est déjà dans le cache, il n'est PAS re-téléchargé."""
+def cache_path(cfg: dict, year: int, month: int, cache_dir: Path) -> tuple[str, Path]:
     url = build_url(cfg["base_url"], cfg["taxi_type"], year, month)
-    dest = cache_dir / url.rsplit("/", 1)[-1]
-    if dest.exists() and dest.stat().st_size > 0:
-        print(f"  cache   : {dest.name} déjà présent ({dest.stat().st_size / 1e6:.0f} Mo)")
-        return dest
-    print(f"  download: {url}")
+    return url, cache_dir / url.rsplit("/", 1)[-1]
+
+
+def download_all(cfg: dict, periods: list[tuple[int, int]], cache_dir: Path) -> dict:
+    """Phase 1 : télécharge EN PARALLÈLE tous les fichiers absents du cache.
+    Renvoie {(année, mois): exception} pour les fichiers qui ont échoué."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    download_file(url, dest, timeout=cfg.get("timeout_s", 180))
-    return dest
+    todo = []
+    for year, month in periods:
+        url, dest = cache_path(cfg, year, month, cache_dir)
+        if dest.exists() and dest.stat().st_size > 0:
+            continue
+        todo.append((year, month, url, dest))
+
+    print(f"[INFO] Cache : {len(periods) - len(todo)} fichier(s) déjà présent(s), "
+          f"{len(todo)} à télécharger")
+    if not todo:
+        return {}
+
+    workers = max(1, int(cfg.get("download_workers", 4)))
+    print(f"[INFO] Téléchargement en parallèle ({workers} à la fois)…")
+    t0 = time.monotonic()
+    errors: dict = {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = {
+            pool.submit(download_file, url, dest, timeout=cfg.get("timeout_s", 180)): (y, m)
+            for y, m, url, dest in todo
+        }
+        for fut in as_completed(futures):
+            try:
+                fut.result()
+            except Exception as exc:
+                errors[futures[fut]] = exc
+    print(f"[INFO] Téléchargements terminés en {(time.monotonic() - t0) / 60:.1f} min "
+          f"({len(todo) - len(errors)} ok, {len(errors)} en échec)")
+    return errors
 
 
 def read_month(path: Path, limit: int | None) -> pd.DataFrame:
@@ -338,8 +361,11 @@ def main() -> None:
     args = ap.parse_args()
     cfg = load_config(Path(args.config))
     taxi_type = cfg["taxi_type"]
-    year = int(cfg["year"])
+    # Années : `years: [2024, 2025]` (ou l'ancien `year: 2024`)
+    years = cfg.get("years", cfg.get("year"))
+    years = [int(y) for y in (years if isinstance(years, list) else [years])]
     months = [int(m) for m in cfg["months"]]
+    periods = [(y, m) for y in years for m in months]
     limit = cfg.get("limit")                     # None/null = fichier complet
     sample_rows = min(int(cfg.get("sample_rows", 1000)), 1000)
     cache_dir = Path(cfg.get("cache_dir") or "data/cache")
@@ -349,19 +375,26 @@ def main() -> None:
     raw_dir = ROOT / "data" / "raw" / SOURCE
     extracted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    print(f"[INFO] Ingestion {taxi_type} {year}, mois {months}, "
+    print(f"[INFO] Ingestion {taxi_type}, années {years}, mois {months} "
+          f"({len(periods)} fichiers), "
           f"limite {'fichier complet' if limit is None else f'{limit} lignes/mois'}")
 
+    # Phase 1 : téléchargements (parallèles) vers le cache
+    download_errors = download_all(cfg, periods, cache_dir)
+
+    # Phase 2 : lecture + transformation + écriture, un mois à la fois (mémoire maîtrisée)
     total_rows = 0
     total_dropped = 0
     failed: list[str] = []
     first_df: pd.DataFrame | None = None
     date_min = date_max = None
 
-    for month in months:
-        print(f"[INFO] {year}-{month:02d}")
+    for i, (year, month) in enumerate(periods, start=1):
+        print(f"[INFO] {year}-{month:02d}  ({i}/{len(periods)})")
         try:
-            src = download_month(cfg, year, month, cache_dir)
+            if (year, month) in download_errors:
+                raise download_errors[(year, month)]
+            _, src = cache_path(cfg, year, month, cache_dir)
             df = transform(read_month(src, limit), taxi_type)
         except Exception as exc:
             print(f"  [WARN] mois {year}-{month:02d} ignoré : {exc}")
@@ -379,7 +412,7 @@ def main() -> None:
 
         total_rows += len(df)
         if first_df is None:
-            first_df = df
+            first_df = df.head(sample_rows).copy()   # seul l'échantillon reste en mémoire
         dates = df["pickup_datetime_utc"].dropna()
         if not dates.empty:
             date_min = dates.min() if date_min is None else min(date_min, dates.min())
@@ -393,7 +426,7 @@ def main() -> None:
         print("[WARN] Aucun téléchargement réussi → tranche SYNTHÉTIQUE (non représentative)")
         synthetic = True
         n = limit or 5000
-        first_df = synthetic_df(n, year, months[0])
+        first_df = synthetic_df(n, *periods[0])
         write_parquet_partitioned(first_df, raw_dir, ["year", "month"])
         total_rows = len(first_df)
         dates = first_df["pickup_datetime_utc"].dropna()
@@ -404,7 +437,7 @@ def main() -> None:
 
     # MANIFEST.json à la racine
     notes = (
-        f"Taxis {taxi_type}, {year}, mois {months}. "
+        f"Taxis {taxi_type}, années {years}, mois {months}. "
         f"{'Fichiers mensuels complets' if limit is None else f'{limit} premières lignes par mois'}. "
         f"{total_dropped} trajets datés hors du mois du fichier écartés. "
         "Horodatages TLC = heure locale NY convertie en UTC ; partition year/month "

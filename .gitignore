@@ -1,4 +1,7 @@
-data/cache/
+data/raw/*
+!data/raw/.gitkeep
+data/cache/*
+!data/cache/.gitkeep
 .env
 .venv/
 __pycache__/
